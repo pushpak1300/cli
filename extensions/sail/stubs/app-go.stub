@@ -5,6 +5,7 @@ laravel.test:
         args:
             WWWGROUP: '${WWWGROUP}'
     image: 'sail-go/app'
+    pull_policy: never
     extra_hosts:
         - 'host.docker.internal:host-gateway'
     ports:

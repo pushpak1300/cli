@@ -18,14 +18,12 @@ pub enum Stack {
 }
 
 impl Stack {
-    /// The starter app's repository under `LARAVEL_CLI_REPOSITORIES`, which defaults to `https://github.com`.
+    /// The starter app's repository.
     fn repository(self) -> String {
-        let base = std::env::var("LARAVEL_CLI_REPOSITORIES").unwrap_or_else(|_| "https://github.com".to_owned());
-        let repository = match self {
+        update::github(match self {
             Self::Rust => "laravel/rust",
             Self::Go => "laravel/go",
-        };
-        format!("{}/{repository}", base.trim_end_matches('/'))
+        })
     }
 }
 

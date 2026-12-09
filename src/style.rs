@@ -779,6 +779,36 @@ impl cliclack::Theme for Theme {
             _ => row(&Tone::Muted.paint(format!("  ○ {label}"), colors)),
         }
     }
+
+    /// Like a select's options, with a box beside each that's filled once it's picked. The answer
+    /// keeps the picked options, one per row.
+    fn format_multiselect_item(
+        &self,
+        state: &cliclack::ThemeState,
+        selected: bool,
+        active: bool,
+        label: &str,
+        _hint: &str,
+    ) -> String {
+        use cliclack::ThemeState;
+
+        let colors = Colors::stderr();
+        match state {
+            ThemeState::Submit | ThemeState::Cancel if !selected => String::new(),
+            ThemeState::Submit => row(label),
+            ThemeState::Cancel => row(&self.input_style(state).apply_to(label).to_string()),
+            _ => {
+                let pointer = if active { "› " } else { "  " };
+                let checkbox = if selected { "◼ " } else { "◻ " };
+                let text = format!("{pointer}{checkbox}{label}");
+                row(&match (active, selected) {
+                    (true, _) => Tone::Accent.paint(text, colors),
+                    (false, true) => text,
+                    (false, false) => Tone::Muted.paint(text, colors),
+                })
+            }
+        }
+    }
 }
 
 #[cfg(test)]

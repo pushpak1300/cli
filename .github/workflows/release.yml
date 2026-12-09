@@ -202,9 +202,15 @@ jobs:
           sh -n target/distrib/laravel-cli-installer.sh
           pwsh -NoProfile -Command '$errors = $null; [System.Management.Automation.Language.Parser]::ParseFile("target/distrib/laravel-cli-installer.ps1", [ref]$null, [ref]$errors) | Out-Null; $errors | ForEach-Object { Write-Error "line $($_.Extent.StartLineNumber): $($_.Message)" }; exit $errors.Count'
 
+          # Sail ships with each release, for `laravel extension install sail`...
+          tar -czf target/distrib/laravel-sail.tar.gz -C extensions/sail .
+          (cd target/distrib && sha256sum laravel-sail.tar.gz > laravel-sail.tar.gz.sha256)
+
           # Parse out what we just built and upload it to scratch storage
           echo "paths<<EOF" >> "$GITHUB_OUTPUT"
           jq --raw-output ".upload_files[]" dist-manifest.json >> "$GITHUB_OUTPUT"
+          echo "target/distrib/laravel-sail.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "target/distrib/laravel-sail.tar.gz.sha256" >> "$GITHUB_OUTPUT"
           echo "EOF" >> "$GITHUB_OUTPUT"
 
           cp dist-manifest.json "$BUILD_MANIFEST_NAME"

@@ -12,20 +12,37 @@ pub enum Project {
 }
 
 impl Project {
-    /// The nearest application at or above `start`.
-    pub fn find(start: &Path) -> Result<Self> {
+    /// The nearest application at or above `start`, if there is one.
+    pub fn find(start: &Path) -> Result<Option<Self>> {
         for directory in start.ancestors() {
             if is_rust_app(&directory.join("Cargo.toml"))? {
-                return Ok(Self::Rust(directory.to_path_buf()));
+                return Ok(Some(Self::Rust(directory.to_path_buf())));
             }
             if is_go_app(&directory.join("go.mod"))? {
-                return Ok(Self::Go(directory.to_path_buf()));
+                return Ok(Some(Self::Go(directory.to_path_buf())));
             }
             if is_php_app(directory)? {
-                return Ok(Self::Php(directory.to_path_buf()));
+                return Ok(Some(Self::Php(directory.to_path_buf())));
             }
         }
-        bail!("no Laravel application found; run this command inside a Laravel application");
+        Ok(None)
+    }
+
+    /// The nearest application at or above `start`, which commands for an application need.
+    pub fn require(start: &Path) -> Result<Self> {
+        match Self::find(start)? {
+            Some(project) => Ok(project),
+            None => bail!("no Laravel application found; run this command inside a Laravel application"),
+        }
+    }
+
+    /// The application's language, as `php`, `rust`, or `go`.
+    pub const fn language(&self) -> &'static str {
+        match self {
+            Self::Php(_) => "php",
+            Self::Rust(_) => "rust",
+            Self::Go(_) => "go",
+        }
     }
 
     pub fn root(&self) -> &Path {

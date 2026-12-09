@@ -39,6 +39,19 @@ pub fn select<T: Clone + Eq>(question: &str, options: &[(T, &str, &str)], defaul
     answered(select.interact())
 }
 
+/// Pick any of `options`, each a value and a label, starting with `defaults` picked. Picking none is
+/// an answer too.
+pub fn multiselect<T: Clone + Eq>(question: &str, options: &[(T, &str)], defaults: &[T]) -> Result<Vec<T>> {
+    crate::style::before_prompt();
+    let mut select = cliclack::multiselect(question)
+        .initial_values(defaults.to_vec())
+        .required(false);
+    for (value, label) in options {
+        select = select.item(value.clone(), *label, "");
+    }
+    answered(select.interact())
+}
+
 pub fn text(
     question: &str,
     placeholder: &str,

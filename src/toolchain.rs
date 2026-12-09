@@ -225,7 +225,8 @@ fn platform() -> Result<(&'static str, &'static str)> {
     Ok((os, arch))
 }
 
-fn download(url: &str, destination: &Path) -> Result<()> {
+/// Download `url` to `destination`.
+pub fn download(url: &str, destination: &Path) -> Result<()> {
     succeed(
         Command::new("curl")
             .args(["-fsSL", "--connect-timeout", "30", "-o"])
@@ -235,7 +236,8 @@ fn download(url: &str, destination: &Path) -> Result<()> {
     )
 }
 
-fn sha256(path: &Path) -> Result<String> {
+/// The file's SHA-256 digest in lowercase hex.
+pub fn sha256(path: &Path) -> Result<String> {
     let digest = Sha256::digest(fs::read(path)?);
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }

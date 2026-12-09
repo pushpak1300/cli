@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Every Sail runtime starts here: it gives the `sail` user the host user's ID, so files the
+# application writes stay the developer's, then runs the container's command as `sail`.
+
+set -e
+
+if [ -n "$WWWUSER" ] && [ "$WWWUSER" != "$(id -u sail)" ]; then
+    usermod -u "$WWWUSER" sail
+fi
+
+# Named volumes for caches, such as Cargo's registry, start out owned by root...
+for directory in $SAIL_CACHE_DIRECTORIES; do
+    mkdir -p "$directory"
+    chown sail "$directory"
+done
+
+# A server that listens only on localhost, like Vite in the Rust and Go starters, can't receive the
+# ports Docker forwards, so forward the container's own address to it...
+if [ -n "$SAIL_FORWARD_PORTS" ]; then
+    address="$(hostname -i | awk '{ print $1 }')"
+    for port in $SAIL_FORWARD_PORTS; do
+        socat "TCP-LISTEN:$port,bind=$address,fork,reuseaddr" "TCP:localhost:$port" &
+    done
+fi
+
+exec gosu sail "$@"

@@ -62,13 +62,16 @@ pub fn succeed(command: &mut Command, failure: &str) -> Result<()> {
 /// Run an application command: Artisan for PHP, or the application's binary for Rust and Go, built
 /// first without Cargo's or Go's output.
 pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
+    if let Some(command) = crate::extension::takeover(project, Some(&args))? {
+        return replace(command);
+    }
     let built = match project {
         Project::Rust(root) => build_rust(root, true),
         Project::Go(root) => build_go(root, true),
         Project::Php(root) => {
             let mut command = Command::new(program("php"));
             command.arg("artisan").args(args).current_dir(root);
-            return replace(command);
+            return replace(crate::extension::wrap(project, command)?);
         }
     };
     let executable = match built {
@@ -85,17 +88,20 @@ pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
     };
     let mut command = Command::new(executable);
     command.args(args).current_dir(project.root());
-    replace(command)
+    replace(crate::extension::wrap(project, command)?)
 }
 
 /// Run the project's `npm run dev`, or `composer run dev` for PHP, which starts the server too.
 pub fn dev(project: &Project) -> Result<ExitCode> {
+    if let Some(command) = crate::extension::takeover(project, None)? {
+        return replace(command);
+    }
     let mut command = match project {
         Project::Php(_) => tool("composer"),
         Project::Rust(_) | Project::Go(_) => tool("npm"),
     };
     command.args(["run", "dev"]).current_dir(project.root());
-    replace(command)
+    replace(crate::extension::wrap(project, command)?)
 }
 
 /// Build the application's binary, showing compiler errors only when the build fails.

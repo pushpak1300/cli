@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+# Laravel Sail for the Laravel CLI: runs a PHP, Rust, or Go application and its services in Docker,
+# with nothing but Docker on the host. The CLI runs this as `laravel sail`, and as `laravel dev` and
+# `laravel <command>` in an application it set up. The runtimes, service definitions, and database
+# scripts live beside it, in LARAVEL_SAIL_HOME.
+
+# shellcheck disable=SC2016 # Backticks in messages are the CLI's markup, not expansions.
+# No `-u`: macOS's bash 3.2 treats an empty array as unset.
+set -eo pipefail
+
+LARAVEL_SAIL_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+export LARAVEL_SAIL_HOME
+
+APP_SERVICE="laravel.test"
+PHP_SERVICES=(mysql pgsql mariadb redis valkey memcached mailpit meilisearch typesense)
+NATIVE_SERVICES=(pgsql redis valkey)
+VOLUME_SERVICES=(mysql pgsql mariadb redis valkey meilisearch typesense)
+
+# Print messages in the CLI's style, as pairs of `info`, `success`, `warn`, or `error` and a message.
+say() {
+    if [ -n "${LARAVEL_CLI:-}" ]; then
+        "$LARAVEL_CLI" extension ui "$@"
+    else
+        while [ $# -gt 1 ]; do
+            printf '%s\n' "$2" >&2
+            shift 2
+        done
+    fi
+}
+
+fail() {
+    say error "$1"
+    exit 1
+}
+
+contains() {
+    local needle="$1"
+    shift
+    local item
+    for item in "$@"; do
+        [ "$item" = "$needle" ] && return 0
+    done
+    return 1
+}
+
+ROOT="${LARAVEL_PROJECT_ROOT:-$PWD}"
+cd "$ROOT"
+
+language() {
+    if [ -n "${LARAVEL_PROJECT_LANGUAGE:-}" ]; then
+        echo "$LARAVEL_PROJECT_LANGUAGE"
+    elif [ -f artisan ]; then
+        echo php
+    elif [ -f Cargo.toml ]; then
+        echo rust
+    elif [ -f go.mod ]; then
+        echo go
+    else
+        fail "no Laravel application found; run this command inside a Laravel application"
+    fi
+}
+
+compose_file() {
+    local name
+    for name in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+        if [ -f "$name" ]; then
+            echo "$name"
+            return
+        fi
+    done
+}
+
+compose() {
+    if ! docker info > /dev/null 2>&1; then
+        fail 'Docker isn'\''t running; start Docker, or install it from `https://docs.docker.com/get-docker`'
+    fi
+    if ! docker compose version > /dev/null 2>&1; then
+        fail 'Docker Compose isn'\''t installed; install it from `https://docs.docker.com/compose/install`'
+    fi
+    if [ -z "$(compose_file)" ]; then
+        fail 'Sail isn'\''t set up in this application; run `laravel sail install`'
+    fi
+    WWWUSER="${WWWUSER:-$(id -u)}" WWWGROUP="${WWWGROUP:-$(id -g)}" docker compose "$@"
+}
+
+running() {
+    [ -n "$(compose ps -q --status running "$APP_SERVICE" 2> /dev/null)" ]
+}
+
+# Run a command in the application's container: in the running one, or in a new one that starts the
+# application's services and is removed when the command ends.
+in_container() {
+    local flags=()
+    if [ ! -t 0 ]; then
+        flags+=(-T)
+    fi
+    if running; then
+        compose exec "${flags[@]}" -u sail "$APP_SERVICE" "$@"
+    else
+        compose run --rm "${flags[@]}" "$APP_SERVICE" "$@"
+    fi
+}
+
+# The lines of a stub, indented under `services:`, with `{{NAME}}` placeholders replaced.
+stub() {
+    sed -e "s/{{PHP_VERSION}}/$PHP_VERSION/g" -e "s/{{MYSQL_CLIENT}}/$MYSQL_CLIENT/g" -e 's/^/    /' \
+        "$LARAVEL_SAIL_HOME/stubs/$1.stub"
+}
+
+# Apply sed expressions to a file in place, the same way on macOS and Linux.
+edit() {
+    local file="$1"
+    shift
+    sed "$@" "$file" > "$file.sail" && mv "$file.sail" "$file"
+}
+
+install() {
+    local with="" force="" php="8.4"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --with=*) with="${1#--with=}" ;;
+            --with) with="${2:-}"; shift ;;
+            --php=*) php="${1#--php=}" ;;
+            --php) php="${2:-}"; shift ;;
+            --force) force=1 ;;
+            *) fail "unexpected argument \`$1\`" ;;
+        esac
+        shift
+    done
+
+    local lang
+    lang="$(language)"
+    local available=("${NATIVE_SERVICES[@]}") default="pgsql"
+    if [ "$lang" = php ]; then
+        available=("${PHP_SERVICES[@]}")
+        default="mysql,redis,mailpit"
+    fi
+    [ -n "$with" ] || with="$default"
+    local services=()
+    if [ "$with" != none ]; then
+        IFS=',' read -ra services <<< "$with"
+    fi
+    local service
+    for service in "${services[@]}"; do
+        contains "$service" "${available[@]}" \
+            || fail "\`$service\` isn't a Sail service for $lang applications; choose from \`$(IFS=,; echo "${available[*]}")\`"
+    done
+
+    local existing
+    existing="$(compose_file)"
+    if [ -n "$existing" ] && [ -z "$force" ]; then
+        if grep -q LARAVEL_SAIL_HOME "$existing"; then
+            fail "Sail is already set up in \`$existing\`; pass \`--force\` to write it again"
+        fi
+        fail "\`$existing\` already exists; pass \`--force\` to replace it with Sail's"
+    fi
+    [ -n "$existing" ] && rm "$existing"
+
+    PHP_VERSION="$php"
+    MYSQL_CLIENT="mysql-client"
+    contains mariadb "${services[@]}" && MYSQL_CLIENT="mariadb-client"
+
+    {
+        echo "# Laravel Sail: \`laravel dev\` starts these containers, and \`laravel <command>\` runs in them."
+        echo "services:"
+        stub "app-$lang"
+        if [ ${#services[@]} -gt 0 ]; then
+            echo "        depends_on:"
+            for service in "${services[@]}"; do
+                echo "            - $service"
+            done
+        fi
+        for service in "${services[@]}"; do
+            stub "$service"
+        done
+        echo "networks:"
+        echo "    sail:"
+        echo "        driver: bridge"
+        echo "volumes:"
+        case "$lang" in
+            rust) printf '    %s:\n        driver: local\n' sail-cargo sail-target ;;
+            go) printf '    %s:\n        driver: local\n' sail-go sail-go-cache ;;
+        esac
+        for service in "${services[@]}"; do
+            if contains "$service" "${VOLUME_SERVICES[@]}"; then
+                printf '    sail-%s:\n        driver: local\n' "$service"
+            fi
+        done
+    } > compose.yaml
+    if [ "$lang" = php ] && [ ${#services[@]} -eq 0 ]; then
+        edit compose.yaml -e '/^volumes:$/d'
+    fi
+
+    if [ ! -f .env ] && [ -f .env.example ]; then
+        cp .env.example .env
+    fi
+    if [ -f .env ]; then
+        # A new `.env` needs a key, and the host may have no PHP to run `key:generate`...
+        if grep -q '^APP_KEY=$' .env; then
+            edit .env -e "s#^APP_KEY=\$#APP_KEY=base64:$(head -c 32 /dev/urandom | base64)#"
+        fi
+        environment "$lang" "${services[@]}"
+    fi
+
+    local summary="no services"
+    if [ ${#services[@]} -gt 0 ]; then
+        summary="\`$(IFS=,; echo "${services[*]}")\`"
+    fi
+    say success "Sail is set up in \`compose.yaml\` with $summary." \
+        info "Run \`laravel dev\` to start the application in Docker, and \`laravel <command>\` to run its commands there."
+}
+
+# Point the application's `.env` at the services' containers.
+environment() {
+    local lang="$1"
+    shift
+    local services=("$@") database=""
+    local service
+    for service in mysql pgsql mariadb; do
+        contains "$service" "${services[@]}" && database="$service" && break
+    done
+
+    if [ "$lang" != php ]; then
+        if [ "$database" = pgsql ]; then
+            edit .env -e 's#^DATABASE_URL=.*#DATABASE_URL=postgres://sail:password@pgsql:5432/laravel#' \
+                -e 's#^DB_CONNECTION=.*#DB_CONNECTION=postgres#'
+        fi
+        for service in redis valkey; do
+            if contains "$service" "${services[@]}"; then
+                edit .env -e "s#^REDIS_URL=.*#REDIS_URL=redis://$service:6379#"
+            fi
+        done
+        return
+    fi
+
+    if [ -n "$database" ]; then
+        edit .env -e 's/^# *DB_HOST=/DB_HOST=/' -e 's/^# *DB_PORT=/DB_PORT=/' -e 's/^# *DB_DATABASE=/DB_DATABASE=/' \
+            -e 's/^# *DB_USERNAME=/DB_USERNAME=/' -e 's/^# *DB_PASSWORD=/DB_PASSWORD=/'
+        local connection="$database" port=3306
+        [ "$database" = pgsql ] && port=5432
+        edit .env -e "s/^DB_CONNECTION=.*/DB_CONNECTION=$connection/" -e "s/^DB_HOST=.*/DB_HOST=$database/" \
+            -e "s/^DB_PORT=.*/DB_PORT=$port/" -e 's/^DB_USERNAME=root$/DB_USERNAME=sail/' \
+            -e 's/^DB_PASSWORD=.*/DB_PASSWORD=password/'
+    fi
+    contains memcached "${services[@]}" && edit .env -e 's/^MEMCACHED_HOST=.*/MEMCACHED_HOST=memcached/'
+    contains redis "${services[@]}" && edit .env -e 's/^REDIS_HOST=.*/REDIS_HOST=redis/'
+    contains valkey "${services[@]}" && edit .env -e 's/^REDIS_HOST=.*/REDIS_HOST=valkey/'
+    if contains mailpit "${services[@]}"; then
+        edit .env -e 's/^MAIL_MAILER=.*/MAIL_MAILER=smtp/' -e 's/^MAIL_HOST=.*/MAIL_HOST=mailpit/' \
+            -e 's/^MAIL_PORT=.*/MAIL_PORT=1025/'
+    fi
+    if contains meilisearch "${services[@]}"; then
+        printf '\nSCOUT_DRIVER=meilisearch\nMEILISEARCH_HOST=http://meilisearch:7700\n' >> .env
+    fi
+    if contains typesense "${services[@]}"; then
+        printf '\nSCOUT_DRIVER=typesense\nTYPESENSE_HOST=typesense\nTYPESENSE_PORT=8108\nTYPESENSE_PROTOCOL=http\nTYPESENSE_API_KEY=xyz\n' >> .env
+    fi
+    edit .env -e 's/^# *PHP_CLI_SERVER_WORKERS=/PHP_CLI_SERVER_WORKERS=/'
+    return 0
+}
+
+help() {
+    cat << 'EOF'
+Laravel Sail runs your application and its services in Docker.
+
+Usage: laravel sail <COMMAND> [ARGS]...
+
+Commands:
+  install [--with=pgsql,redis] [--php=8.4]  Write compose.yaml and point .env at the services
+  dev                                       Start the application and its services
+  up [-d], down, stop, restart, ps, logs    Manage the containers with Docker Compose
+  build [--no-cache]                        Build the application's image again
+  shell                                     Start a shell in the application's container
+  cli <COMMAND> [ARGS]...                   Run an application command in the container
+
+Once Sail is set up, `laravel dev` starts the containers and `laravel <command>` runs in them.
+Other commands go to `docker compose`.
+EOF
+}
+
+case "${1:-help}" in
+    help | -h | --help) help ;;
+    install) shift; install "$@" ;;
+    dev) shift; compose up "$@" ;;
+    cli) shift; in_container laravel "$@" ;;
+    shell | bash) shift; in_container bash "$@" ;;
+    *) compose "$@" ;;
+esac

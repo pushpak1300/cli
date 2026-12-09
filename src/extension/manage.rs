@@ -47,6 +47,14 @@ enum Action {
         /// The extension's name
         name: String,
     },
+    /// Print messages in the CLI's style on one timeline, for extensions to call through
+    /// `$LARAVEL_CLI`: `ui success "Sail installed." info "Run laravel dev."`
+    #[command(hide = true)]
+    Ui {
+        /// Pairs of `info`, `success`, `warn`, or `error` and a message
+        #[arg(required = true, num_args = 2..)]
+        notes: Vec<String>,
+    },
 }
 
 /// The version `laravel extension install` installed.
@@ -65,8 +73,27 @@ pub fn manage(args: impl IntoIterator<Item = OsString>) -> Result<ExitCode> {
         Action::List => list()?,
         Action::Upgrade { name } => upgrade(name.as_deref())?,
         Action::Remove { name } => remove(named(&name)?)?,
+        Action::Ui { notes } => ui(&notes)?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn ui(notes: &[String]) -> Result<()> {
+    ensure!(
+        notes.len().is_multiple_of(2),
+        "each message needs a kind: `info`, `success`, `warn`, or `error`"
+    );
+    for pair in notes.chunks(2) {
+        let print: fn(&String) = match pair[0].as_str() {
+            "info" => |message| style::info(message),
+            "success" => |message| style::success(message),
+            "warn" => |message| style::warn(message),
+            "error" => |message| style::error(message),
+            kind => bail!("`{kind}` isn't a kind of message; use `info`, `success`, `warn`, or `error`"),
+        };
+        print(&pair[1]);
+    }
+    Ok(())
 }
 
 fn named(name: &str) -> Result<&'static Extension> {
@@ -190,12 +217,18 @@ fn unpack(extension: &Extension, version: &str, pinned: bool, staging: &std::pat
     Ok(files)
 }
 
-/// The extension's latest version, from its npm package under `LARAVEL_CLI_NPM_REGISTRY`, which
-/// defaults to npm's registry.
+/// The extension's latest version: its npm package's under `LARAVEL_CLI_NPM_REGISTRY`, which
+/// defaults to npm's registry, or else its repository's latest release.
 fn latest(extension: &Extension) -> Result<String> {
+    let Some(npm) = extension.npm else {
+        let repository = update::github(extension.release.repository);
+        let tag = update::latest_release(&repository, 30)?
+            .with_context(|| format!("`{repository}` has no stable release yet"))?;
+        return Ok(tag.trim_start_matches('v').to_owned());
+    };
     let registry =
         std::env::var("LARAVEL_CLI_NPM_REGISTRY").unwrap_or_else(|_| "https://registry.npmjs.org".to_owned());
-    let url = format!("{}/{}/latest", registry.trim_end_matches('/'), extension.npm);
+    let url = format!("{}/{npm}/latest", registry.trim_end_matches('/'));
     let output = Command::new("curl")
         .args(["-fsSL", "--max-time", "30", &url])
         .output()

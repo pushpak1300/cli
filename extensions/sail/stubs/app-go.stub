@@ -1,0 +1,26 @@
+laravel.test:
+    build:
+        context: '${LARAVEL_SAIL_HOME:?run Sail with laravel dev or laravel sail}/runtimes'
+        dockerfile: go.Dockerfile
+        args:
+            WWWGROUP: '${WWWGROUP}'
+    image: 'sail-go/app'
+    extra_hosts:
+        - 'host.docker.internal:host-gateway'
+    ports:
+        - '${APP_PORT:-8000}:8000'
+        - '${VITE_PORT:-5173}:${VITE_PORT:-5173}'
+    environment:
+        WWWUSER: '${WWWUSER}'
+        LARAVEL_SAIL: 1
+        SERVER_HOST: 0.0.0.0
+        SERVER_PORT: 8000
+        SAIL_FORWARD_PORTS: '${VITE_PORT:-5173}'
+        # Vite listens on `localhost`; on IPv4, start-container can forward Docker's port to it.
+        NODE_OPTIONS: '--dns-result-order=ipv4first'
+    volumes:
+        - '.:/var/www/html'
+        - 'sail-go:/go/pkg'
+        - 'sail-go-cache:/home/sail/.cache'
+    networks:
+        - sail

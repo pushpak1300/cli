@@ -62,6 +62,9 @@ pub fn succeed(command: &mut Command, failure: &str) -> Result<()> {
 /// Run an application command: Artisan for PHP, or the application's binary for Rust and Go, built
 /// first without Cargo's or Go's output.
 pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
+    if let Some(command) = crate::extension::takeover(project, Some(&args))? {
+        return replace(command);
+    }
     let built = match project {
         Project::Rust(root) => build_rust(root, true),
         Project::Go(root) => build_go(root, true),
@@ -90,6 +93,9 @@ pub fn command(project: &Project, args: Vec<OsString>) -> Result<ExitCode> {
 
 /// Run the project's `npm run dev`, or `composer run dev` for PHP, which starts the server too.
 pub fn dev(project: &Project) -> Result<ExitCode> {
+    if let Some(command) = crate::extension::takeover(project, None)? {
+        return replace(command);
+    }
     let mut command = match project {
         Project::Php(_) => tool("composer"),
         Project::Rust(_) | Project::Go(_) => tool("npm"),

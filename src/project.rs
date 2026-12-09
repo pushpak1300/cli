@@ -36,6 +36,15 @@ impl Project {
         }
     }
 
+    /// The application's language, as `php`, `rust`, or `go`.
+    pub const fn language(&self) -> &'static str {
+        match self {
+            Self::Php(_) => "php",
+            Self::Rust(_) => "rust",
+            Self::Go(_) => "go",
+        }
+    }
+
     pub fn root(&self) -> &Path {
         match self {
             Self::Rust(root) | Self::Go(root) | Self::Php(root) => root,

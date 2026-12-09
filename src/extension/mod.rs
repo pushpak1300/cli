@@ -1,10 +1,16 @@
 //! Extensions: tools that run as `laravel <name>`, add commands of their own, and hook into
 //! `laravel new` and application commands. Only the tools in `REGISTRY` are extensions, so a
 //! package or a program on `PATH` can't add a command.
-// No extension is registered yet, so the parts only extensions use aren't used.
+//!
+//! The CLI runs an extension's program with `LARAVEL_CLI`, the running CLI, which the program calls
+//! as `$LARAVEL_CLI extension ui <info|success|warn|error> <message>` to print in the CLI's style,
+//! and inside an application with `LARAVEL_PROJECT_ROOT` and `LARAVEL_PROJECT_LANGUAGE` (`php`,
+//! `rust`, or `go`), from the application's root.
+// Sail doesn't use every part yet, such as wraps, version checks, and extension commands.
 #![allow(dead_code)]
 
 mod manage;
+mod sail;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -18,7 +24,7 @@ use crate::{prompt, style, update};
 pub use manage::manage;
 
 /// Every extension, in the order hooks run.
-pub static REGISTRY: &[Extension] = &[];
+pub static REGISTRY: &[Extension] = &[sail::EXTENSION];
 
 pub struct Extension {
     /// The command, as in `laravel sail`.
@@ -28,13 +34,16 @@ pub struct Extension {
     pub description: &'static str,
     /// The tool's program, without `.exe`.
     pub program: &'static str,
-    /// The npm package that ships the tool. An application's copy from it wins over the CLI's, and
-    /// its latest version names the latest release.
-    pub npm: &'static str,
+    /// The npm package that ships the tool, if one does. An application's copy from it wins over
+    /// the CLI's, and its latest version names the latest release, which is otherwise the
+    /// repository's.
+    pub npm: Option<&'static str>,
     pub release: Release,
     pub new_after: Option<NewAfter>,
     /// Run the application's commands, including `laravel dev`, through the tool.
     pub wrap: Option<Wrap>,
+    /// Run the application's commands, including `laravel dev`, in the tool's place.
+    pub takeover: Option<Takeover>,
     /// Commands the extension adds, such as `laravel secret`. The CLI reserves their names, so
     /// `laravel -- <name>` reaches an application command with the same name.
     pub commands: &'static [ExtensionCommand],
@@ -63,6 +72,15 @@ pub struct Wrap {
     pub prepare: fn(&Tool, &Project, &mut Command) -> Result<Vec<OsString>>,
     /// Why the application runs through the tool, for the error when the tool is missing.
     pub reason: &'static str,
+}
+
+/// An extension that runs the application's commands in the CLI's place, such as inside a container,
+/// so the CLI doesn't build or run them on this machine.
+pub struct Takeover {
+    /// Whether the application at this root runs its commands through the tool.
+    pub applies: fn(&Path) -> bool,
+    /// The tool's arguments for an application command's arguments, or for `laravel dev` when `None`.
+    pub args: fn(Option<&[OsString]>) -> Vec<OsString>,
 }
 
 /// A command an extension adds to the CLI, which the CLI runs itself, using the tool.
@@ -95,6 +113,19 @@ impl Tool {
     pub fn command(&self) -> Command {
         let mut command = Command::new(&self.path);
         command.env("PATH", crate::toolchain::path());
+        if let Ok(cli) = std::env::current_exe() {
+            command.env("LARAVEL_CLI", cli);
+        }
+        command
+    }
+
+    /// A command running the tool for `project`, from its root.
+    pub fn command_for(&self, project: &Project) -> Command {
+        let mut command = self.command();
+        command
+            .env("LARAVEL_PROJECT_ROOT", project.root())
+            .env("LARAVEL_PROJECT_LANGUAGE", project.language())
+            .current_dir(project.root());
         command
     }
 
@@ -126,7 +157,7 @@ impl Tool {
         }
         let Extension { title, name, npm, .. } = self.extension;
         let fix = match self.source {
-            Source::Application { .. } => format!("update the application's `{npm}` npm package"),
+            Source::Application { .. } => format!("update the application's `{}` npm package", npm.unwrap_or(name)),
             Source::Installed(_) | Source::Path => format!("run `laravel extension install {name}`"),
         };
         bail!(
@@ -188,13 +219,14 @@ impl Extension {
     /// `node_modules/.bin/<program>` and its version, when the extension's npm package installed it.
     fn application_copy(&self, root: &Path) -> Option<(PathBuf, String)> {
         let modules = root.join("node_modules");
-        let manifest = std::fs::read(modules.join(self.npm).join("package.json")).ok()?;
+        let npm = self.npm?;
+        let manifest = std::fs::read(modules.join(npm).join("package.json")).ok()?;
         let manifest = serde_json::from_slice::<serde_json::Value>(&manifest).ok()?;
         let provides = match &manifest["bin"] {
-            serde_json::Value::String(_) => self.npm == self.program,
+            serde_json::Value::String(_) => npm == self.program,
             bin => bin.get(self.program).is_some(),
         };
-        if manifest["name"] != self.npm || !provides {
+        if manifest["name"] != npm || !provides {
             return None;
         }
         let shim = if cfg!(windows) { ".cmd" } else { "" };
@@ -222,15 +254,33 @@ pub fn run(entry: Entry, args: Vec<OsString>) -> Result<ExitCode> {
     let root = project.as_ref().map(Project::root);
     match entry {
         Entry::Tool(extension) => {
-            let mut command = extension.require(root)?.command();
+            let tool = extension.require(root)?;
+            let mut command = match &project {
+                Some(project) => tool.command_for(project),
+                None => tool.command(),
+            };
             command.args(args);
-            if let Some(root) = root {
-                command.current_dir(root);
-            }
             crate::run::replace(command)
         }
         Entry::Command(extension, command) => (command.run)(&extension.require(root)?, args),
     }
+}
+
+/// The command that runs the application's command with `args`, or `laravel dev` when `None`, in the
+/// CLI's place, when an extension takes over the application's commands.
+pub fn takeover(project: &Project, args: Option<&[OsString]>) -> Result<Option<Command>> {
+    let root = project.root();
+    let Some((extension, takeover)) = REGISTRY.iter().find_map(|extension| {
+        Some((extension, extension.takeover.as_ref()?)).filter(|(_, takeover)| (takeover.applies)(root))
+    }) else {
+        return Ok(None);
+    };
+    let tool = extension
+        .require(Some(root))
+        .with_context(|| format!("this application's commands run through {}", extension.title))?;
+    let mut command = tool.command_for(project);
+    command.args((takeover.args)(args));
+    Ok(Some(command))
 }
 
 /// `command`, an application command or `laravel dev`, run through the extension that wraps the

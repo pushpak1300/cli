@@ -1,0 +1,16 @@
+#!/bin/sh
+# Install the latest Laravel CLI in the image, so the container runs `laravel dev` and application
+# commands the way the developer's machine would.
+
+set -e
+
+case "$(uname -m)" in
+    x86_64 | amd64) target=x86_64-unknown-linux-gnu ;;
+    aarch64 | arm64) target=aarch64-unknown-linux-gnu ;;
+    *) echo "The Laravel CLI isn't built for $(uname -m)." >&2; exit 1 ;;
+esac
+
+curl -fsSL "https://github.com/laravel/cli-releases/releases/latest/download/laravel-cli-$target.tar.xz" \
+    | tar -xJ -C /tmp
+install -m 755 "/tmp/laravel-cli-$target/laravel" /usr/local/bin/laravel
+rm -rf "/tmp/laravel-cli-$target"

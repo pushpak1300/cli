@@ -1,0 +1,14 @@
+#!/bin/sh
+# The application container's command: install dependencies on the first run, then start the
+# application's development processes with the Laravel CLI, as `laravel dev` would on the host.
+
+set -e
+
+if [ -f artisan ] && [ ! -d vendor ]; then
+    composer install
+fi
+if [ -f package.json ] && [ ! -d node_modules ]; then
+    npm install
+fi
+
+exec laravel dev

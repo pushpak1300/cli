@@ -861,3 +861,115 @@ fn new_pings_with_language_and_agent_headers_and_ignores_ping_failures() {
             .unwrap(),
     );
 }
+
+/// A stand-in for Docker that prints each Compose command it runs, with the variables Sail's
+/// compose file needs, and fails a command whose arguments end with `fail`.
+const DOCKER: &str = "#!/bin/sh\n\
+    case \"$*\" in info | 'compose version' | 'compose ps'*) exit 0 ;; esac\n\
+    echo \"docker $* home=$LARAVEL_SAIL_HOME user=$WWWUSER\"\n\
+    case \"$*\" in *' fail') exit 37 ;; esac\n";
+
+#[cfg(unix)]
+#[test]
+fn sail_installs_from_the_cli_release_and_runs_application_commands_in_docker() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let github = GitHub::new();
+    let bin = github.path().join("bin");
+    write(&bin.join("docker"), DOCKER);
+    fs::set_permissions(bin.join("docker"), fs::Permissions::from_mode(0o755)).unwrap();
+    let app = github.path().join("app");
+    write(
+        &app.join("go.mod"),
+        "module app\n\ngo 1.27\n\nrequire go.laravel.com v0.3.0\n",
+    );
+    write(
+        &app.join(".env.example"),
+        "APP_NAME=Example\nDATABASE_URL=postgres://postgres@127.0.0.1/laravel\nREDIS_URL=redis://127.0.0.1:6379\n",
+    );
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+    )
+    .unwrap();
+    let home = github.path().join("home");
+    let output = |args: &[&str]| {
+        laravel(&app)
+            .args(args)
+            .env("LARAVEL_CLI_REPOSITORIES", &github.url)
+            .env("HOME", &home)
+            .env("PATH", &path)
+            .env_remove("LARAVEL_SAIL")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    let missing = output(&["sail", "install"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&missing.stderr),
+        "Sail isn't installed; run `laravel extension install sail`\n"
+    );
+
+    // Publish Sail the way the CLI's release does: this repository's `extensions/sail`, archived...
+    let release = github.path().join("site/laravel/cli-releases/releases/download/v9.9.9");
+    fs::create_dir_all(&release).unwrap();
+    successful(
+        Command::new("tar")
+            .arg("-czf")
+            .arg(release.join("laravel-sail.tar.gz"))
+            .arg("-C")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("extensions/sail"))
+            .arg(".")
+            .output()
+            .unwrap(),
+    );
+    successful(
+        Command::new("sh")
+            .args(["-c", "sha256sum laravel-sail.tar.gz > laravel-sail.tar.gz.sha256"])
+            .current_dir(&release)
+            .output()
+            .unwrap(),
+    );
+    github.redirect_latest(&github.path().join("site/laravel/cli-releases"), "releases/tag/v9.9.9");
+    successful(output(&["extension", "install", "sail"]));
+
+    successful(output(&["sail", "install", "--with=pgsql,redis"]));
+    let compose = fs::read_to_string(app.join("compose.yaml")).unwrap();
+    assert!(compose.contains("dockerfile: go.Dockerfile"), "{compose}");
+    assert!(
+        compose.contains("depends_on:\n            - pgsql\n            - redis\n"),
+        "{compose}"
+    );
+    assert_eq!(
+        fs::read_to_string(app.join(".env")).unwrap(),
+        "APP_NAME=Example\nDATABASE_URL=postgres://sail:password@pgsql:5432/laravel\nREDIS_URL=redis://redis:6379\n"
+    );
+
+    // `laravel dev` and application commands now run in the containers, without Go on the host...
+    let installed = home.join(".laravel/extensions/sail");
+    let user = String::from_utf8(Command::new("id").arg("-u").output().unwrap().stdout).unwrap();
+    let suffix = format!("home={} user={}\n", installed.display(), user.trim());
+    assert_eq!(
+        String::from_utf8(successful(output(&["dev"])).stdout).unwrap(),
+        format!("docker compose up {suffix}")
+    );
+    assert_eq!(
+        String::from_utf8(successful(output(&["migrate", "--force"])).stdout).unwrap(),
+        format!("docker compose run --rm -T laravel.test laravel migrate --force {suffix}")
+    );
+    assert_eq!(output(&["fail"]).status.code(), Some(37));
+
+    // Inside Sail's own container, the CLI runs commands itself...
+    let inside = laravel(&app)
+        .arg("migrate")
+        .env("HOME", &home)
+        .env("PATH", &path)
+        .env("LARAVEL_SAIL", "1")
+        .output()
+        .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&inside.stdout).contains("docker"),
+        "{inside:?}"
+    );
+}

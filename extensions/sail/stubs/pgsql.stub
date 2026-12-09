@@ -1,0 +1,18 @@
+pgsql:
+    image: 'postgres:18-alpine'
+    ports:
+        - '${FORWARD_DB_PORT:-5432}:5432'
+    environment:
+        PGPASSWORD: '${DB_PASSWORD:-password}'
+        POSTGRES_DB: '${DB_DATABASE:-laravel}'
+        POSTGRES_USER: '${DB_USERNAME:-sail}'
+        POSTGRES_PASSWORD: '${DB_PASSWORD:-password}'
+    volumes:
+        - 'sail-pgsql:/var/lib/postgresql'
+        - '${LARAVEL_SAIL_HOME}/database/pgsql/create-testing-database.sql:/docker-entrypoint-initdb.d/10-create-testing-database.sql'
+    networks:
+        - sail
+    healthcheck:
+        test: ["CMD", "pg_isready", "-q", "-d", "${DB_DATABASE:-laravel}", "-U", "${DB_USERNAME:-sail}"]
+        retries: 3
+        timeout: 5s

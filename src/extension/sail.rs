@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 
 use super::{Extension, Release, Takeover, Tool};
 use crate::project::Project;
@@ -73,7 +73,8 @@ fn takeover_args(args: Option<&[OsString]>) -> Vec<OsString> {
     }
 }
 
-/// Offer to run a new application with Sail.
+/// Offer to run a new application with Sail, then ask which services it needs, the way laravel/sail's
+/// `sail:install` does.
 fn new_after(tool: &Tool, directory: &Path, interactive: bool) -> Result<()> {
     if !interactive || installed(directory) {
         return Ok(());
@@ -81,12 +82,47 @@ fn new_after(tool: &Tool, directory: &Path, interactive: bool) -> Result<()> {
     let Some(project) = Project::find(directory)? else {
         return Ok(());
     };
-    if !prompt::confirm("Would you like to run the application in Docker with Sail?", false)? {
+    if !prompt::confirm(
+        "Would you like to run the application in Docker with Laravel Sail?",
+        false,
+    )? {
         return Ok(());
     }
-    style::task("Setting up Sail...", "Sail set up", || {
+
+    // Sail knows its services, one per line, marked ` default` when picked at first...
+    let mut list = tool.command_for(&project);
+    list.arg("services");
+    let output = list.output().context("couldn't run Sail")?;
+    ensure!(output.status.success(), "Sail couldn't list its services");
+    let listed = String::from_utf8_lossy(&output.stdout).into_owned();
+    let services: Vec<(&str, bool)> = listed
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            Some((words.next()?, words.next() == Some("default")))
+        })
+        .collect();
+    let options: Vec<_> = services.iter().map(|&(service, _)| (service, service)).collect();
+    let defaults: Vec<_> = services
+        .iter()
+        .filter(|(_, default)| *default)
+        .map(|&(service, _)| service)
+        .collect();
+    let picked = prompt::multiselect("Which services would you like to install?", &options, &defaults)?;
+
+    let with = if picked.is_empty() {
+        "none".to_owned()
+    } else {
+        picked.join(",")
+    };
+    let done = if picked.is_empty() {
+        "Sail set up".to_owned()
+    } else {
+        format!("Sail set up with `{}`", picked.join("`, `"))
+    };
+    style::task("Setting up Sail...", &done, || {
         let mut install = tool.command_for(&project);
-        install.arg("install");
+        install.arg("install").arg(format!("--with={with}"));
         run::succeed(&mut install, "Sail couldn't set up the application")
     })
 }

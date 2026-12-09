@@ -123,8 +123,13 @@ pub fn run(
             let created = php::installation_directory(&name)?;
             *directory = Some(created.clone());
             ping_new_install(language, agent);
-            let steps = php::create(&name, &options.php_options, interactive)?;
-            crate::extension::new_after(&created, interactive)?;
+            let mut steps = php::create(&name, &options.php_options, interactive)?;
+            // An extension such as Sail now serves the application, instead of Composer or Herd...
+            if crate::extension::new_after(&created, interactive)?
+                && let Some(last) = steps.last_mut()
+            {
+                *last = "laravel dev".to_owned();
+            }
             ready(&steps, "Check out our documentation:", "https://laravel.com/php/docs");
         }
     }

@@ -270,9 +270,7 @@ pub fn run(entry: Entry, args: Vec<OsString>) -> Result<ExitCode> {
 /// CLI's place, when an extension takes over the application's commands.
 pub fn takeover(project: &Project, args: Option<&[OsString]>) -> Result<Option<Command>> {
     let root = project.root();
-    let Some((extension, takeover)) = REGISTRY.iter().find_map(|extension| {
-        Some((extension, extension.takeover.as_ref()?)).filter(|(_, takeover)| (takeover.applies)(root))
-    }) else {
+    let Some((extension, takeover)) = taken_over_by(root) else {
         return Ok(None);
     };
     let tool = extension
@@ -312,9 +310,10 @@ pub fn wrap(project: &Project, mut command: Command) -> Result<Command> {
     Ok(wrapped)
 }
 
-/// Run each installed extension's `new_after` hook for the application `laravel new` created. A
-/// hook that fails only warns, since the application is ready without it.
-pub fn new_after(directory: &Path, interactive: bool) -> Result<()> {
+/// Run each installed extension's `new_after` hook for the application `laravel new` created, and
+/// return whether an extension now runs its commands. A hook that fails only warns, since the
+/// application is ready without it.
+pub fn new_after(directory: &Path, interactive: bool) -> Result<bool> {
     for extension in REGISTRY {
         let Some(hook) = extension.new_after else {
             continue;
@@ -331,5 +330,16 @@ pub fn new_after(directory: &Path, interactive: bool) -> Result<()> {
             Ok(()) => {}
         }
     }
-    Ok(())
+    Ok(taken_over(directory))
+}
+
+/// The extension that runs the application's commands at `root`, if one does.
+fn taken_over_by(root: &Path) -> Option<(&'static Extension, &'static Takeover)> {
+    REGISTRY.iter().find_map(|extension| {
+        Some((extension, extension.takeover.as_ref()?)).filter(|(_, takeover)| (takeover.applies)(root))
+    })
+}
+
+fn taken_over(root: &Path) -> bool {
+    taken_over_by(root).is_some()
 }

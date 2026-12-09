@@ -156,6 +156,11 @@ install() {
     fi
     [ -n "$existing" ] && rm "$existing"
 
+    local database=""
+    for service in mysql pgsql mariadb; do
+        contains "$service" "${services[@]}" && database="$service" && break
+    done
+
     PHP_VERSION="$php"
     MYSQL_CLIENT="mysql-client"
     contains mariadb "${services[@]}" && MYSQL_CLIENT="mariadb-client"
@@ -194,6 +199,9 @@ install() {
     if [ ! -f .env ] && [ -f .env.example ]; then
         cp .env.example .env
     fi
+    if [ "$lang" = php ] && [ -n "$database" ]; then
+        phpunit
+    fi
     if [ -f .env ]; then
         # A new `.env` needs a key, and the host may have no PHP to run `key:generate`...
         if grep -q '^APP_KEY=$' .env; then
@@ -208,6 +216,38 @@ install() {
     fi
     say success "Sail is set up in \`compose.yaml\` with $summary." \
         info "Run \`laravel dev\` to start the application in Docker, and \`laravel <command>\` to run its commands there."
+}
+
+# Run the tests against the database container's `testing` database, as laravel/sail does.
+phpunit() {
+    local file=phpunit.xml
+    [ -f "$file" ] || file=phpunit.xml.dist
+    [ -f "$file" ] || return 0
+    edit "$file" -e '/DB_CONNECTION/d' \
+        -e 's#\(<!--[[:space:]]*\)\{0,1\}<env[[:space:]]*name="DB_DATABASE"[[:space:]]*value=":memory:"[[:space:]]*/>\([[:space:]]*-->\)\{0,1\}#<env name="DB_DATABASE" value="testing"/>#'
+    [ "$file" = phpunit.xml ] || mv "$file" phpunit.xml
+}
+
+# The services `install --with` accepts here, one per line, with ` default` after the ones
+# `laravel new` selects at first: laravel/sail's `mysql` for PHP, or the database `.env` names.
+services() {
+    local lang available=("${NATIVE_SERVICES[@]}") default=pgsql
+    lang="$(language)"
+    if [ "$lang" = php ]; then
+        available=("${PHP_SERVICES[@]}")
+        default=mysql
+        local connection
+        connection="$(sed -n 's/^DB_CONNECTION=//p' .env 2> /dev/null | tail -n 1)"
+        contains "$connection" mysql pgsql mariadb && default="$connection"
+    fi
+    local service
+    for service in "${available[@]}"; do
+        if [ "$service" = "$default" ]; then
+            echo "$service default"
+        else
+            echo "$service"
+        fi
+    done
 }
 
 # Point the application's `.env` at the services' containers.
@@ -281,6 +321,7 @@ EOF
 case "${1:-help}" in
     help | -h | --help) help ;;
     install) shift; install "$@" ;;
+    services) services ;;
     dev) shift; compose up "$@" ;;
     cli) shift; in_container laravel "$@" ;;
     shell | bash) shift; in_container bash "$@" ;;

@@ -128,14 +128,3 @@ To learn more about the repository layout, module responsibilities, and test set
 ## Extensions
 
 Extensions are Laravel-supported tools that run as `laravel <name>`. Install one with `laravel extension install <name>`, and see each extension and its version with `laravel extension list`. `laravel extension upgrade` updates installed extensions, and `laravel extension remove <name>` removes one.
-
-### Varlock
-
-[Varlock](https://varlock.dev) validates your environment against `.env.schema` and keeps secrets out of logs and AI tools. It's opt-in: install it, then set up your application with Varlock's own `init` command, which writes `.env.schema`:
-
-```shell
-laravel extension install varlock
-laravel varlock init
-```
-
-Once an application has `.env.schema`, every `laravel` command in it, including `laravel dev`, runs through `varlock run`, so values from `.env.local` and other Varlock sources reach the application without typing `varlock run` yourself. If Varlock isn't installed, the command fails and tells you how to install it instead of running without those values.

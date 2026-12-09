@@ -214,13 +214,17 @@ fn latest(extension: &Extension) -> Result<String> {
 
 /// Every extension, with the copy that runs in this directory and where it came from.
 fn list() -> Result<()> {
+    if REGISTRY.is_empty() {
+        style::info("No extensions are available yet.");
+        return Ok(());
+    }
     let project = Project::find(&std::env::current_dir()?)?;
     let root = project.as_ref().map(Project::root);
     let mut rows = Vec::new();
     for extension in REGISTRY {
         let status = match extension.locate(root)? {
             Some(tool) => match tool.source {
-                Source::Application => "the application's copy".to_owned(),
+                Source::Application { version } => format!("{version}, the application's copy"),
                 Source::Installed(Installed { version, pinned: true }) => format!("{version}, pinned"),
                 Source::Installed(Installed { version, .. }) => version,
                 Source::Path => format!("`{}`", tool.path.display()),

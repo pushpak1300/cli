@@ -166,7 +166,7 @@ fn cache_path() -> Option<PathBuf> {
 }
 
 /// A version's numbers for comparison, ignoring any prerelease suffix.
-fn version(version: &str) -> Vec<u64> {
+pub fn version(version: &str) -> Vec<u64> {
     version
         .split(['-', '+'])
         .next()

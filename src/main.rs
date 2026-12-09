@@ -27,7 +27,7 @@ const OPTIONS: [(&str, &str); 2] = [("-h, --help", "Print help"), ("-V, --versio
 
 const EXAMPLES: [&str; 6] = [
     "laravel new example-app",
-    "laravel extension install varlock",
+    "laravel extension list",
     "laravel route:list --json",
     "laravel help route:list",
     "laravel -- dev",
@@ -78,14 +78,26 @@ fn help() -> String {
     let examples = EXAMPLES.map(|example| format!("  {example}")).join("\n");
     let extensions: Vec<_> = extension::REGISTRY
         .iter()
-        .map(|extension| (extension.name, extension.description))
+        .flat_map(|extension| {
+            std::iter::once((extension.name, extension.description)).chain(
+                extension
+                    .commands
+                    .iter()
+                    .map(|command| (command.usage, command.description)),
+            )
+        })
         .collect();
+    let extensions = if extensions.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n{}\n\n", bold("Extensions:"), rows(&extensions))
+    };
 
     format!(
         "Laravel CLI\n\n\
          {} {} {}\n\n\
          {}\n{}\n\n\
-         {}\n{}\n\n\
+         {extensions}\
          {}\n{}\n\n\
          {}\n{examples}\n\n\
          Run application commands from the project directory or any of its subdirectories.\n\
@@ -95,8 +107,6 @@ fn help() -> String {
         syntax("<COMMAND> [ARGS]..."),
         bold("Commands:"),
         rows(&COMMANDS),
-        bold("Extensions:"),
-        rows(&extensions),
         bold("Options:"),
         rows(&OPTIONS),
         bold("Examples:"),
@@ -233,16 +243,11 @@ fn run() -> Result<ExitCode> {
         Some("extension") => return extension::manage(args.into_iter().skip(1)),
         _ => {}
     }
-    // An extension's name, or `help` and one, runs the extension...
-    let named = |index: usize| args.get(index).and_then(|arg| arg.to_str()).and_then(extension::find);
-    if let Some(extension) = named(0) {
-        return extension::run(extension, args.split_off(1));
-    }
-    if args[0] == "help"
-        && args.len() == 2
-        && let Some(extension) = named(1)
-    {
-        return extension::run(extension, vec!["--help".into()]);
+    // An extension or a command one adds, or `help` and one of those, runs it...
+    let help = args[0] == "help" && args.len() == 2;
+    if let Some(entry) = args[usize::from(help)].to_str().and_then(extension::entry) {
+        let args = if help { vec!["--help".into()] } else { args.split_off(1) };
+        return extension::run(entry, args);
     }
 
     let project = Project::require(&std::env::current_dir()?)?;

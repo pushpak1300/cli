@@ -106,6 +106,9 @@ pub enum Source {
     Installed(manage::Installed),
     /// Found on `PATH`, such as from Homebrew.
     Path,
+    /// In `extensions/<name>` of the checkout this CLI was built from, so a CLI built from
+    /// source runs the extensions beside it before a release ships them.
+    Checkout,
 }
 
 impl Tool {
@@ -134,7 +137,7 @@ impl Tool {
         match &self.source {
             Source::Application { version } => Ok(version.clone()),
             Source::Installed(installed) => Ok(installed.version.clone()),
-            Source::Path => {
+            Source::Path | Source::Checkout => {
                 let output = self
                     .command()
                     .arg("--version")
@@ -159,6 +162,7 @@ impl Tool {
         let fix = match self.source {
             Source::Application { .. } => format!("update the application's `{}` npm package", npm.unwrap_or(name)),
             Source::Installed(_) | Source::Path => format!("run `laravel extension install {name}`"),
+            Source::Checkout => "update the CLI's source".to_owned(),
         };
         bail!(
             "{purpose} needs {title} {minimum} or later, but `{}` is {version}; {fix}",
@@ -191,7 +195,7 @@ pub fn entry(name: &str) -> Option<Entry> {
 
 impl Extension {
     /// The tool: the application's copy, then the one `laravel extension install` put in
-    /// `~/.laravel/extensions`, then one on `PATH`.
+    /// `~/.laravel/extensions`, then one on `PATH`, then the CLI's checkout's.
     fn locate(&'static self, root: Option<&Path>) -> Result<Option<Tool>> {
         let tool = |path, source| {
             Some(Tool {
@@ -213,7 +217,27 @@ impl Extension {
         let on_path = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .map(|directory| directory.join(&program))
             .find(|path| path.is_file());
-        Ok(on_path.and_then(|path| tool(path, Source::Path)))
+        if let Some(path) = on_path {
+            return Ok(tool(path, Source::Path));
+        }
+        Ok(self.checkout_copy().and_then(|path| tool(path, Source::Checkout)))
+    }
+
+    /// The program in `extensions/<name>` of the checkout this CLI was built from, when that
+    /// checkout is still here. A released CLI was built elsewhere, so it never has one. Releases
+    /// from a mirror in `LARAVEL_CLI_REPOSITORIES` take its place, as they do in tests.
+    fn checkout_copy(&self) -> Option<PathBuf> {
+        if std::env::var_os("LARAVEL_CLI_REPOSITORIES").is_some() {
+            return None;
+        }
+        let program = format!("{}{}", self.program, std::env::consts::EXE_SUFFIX);
+        Some(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("extensions")
+                .join(self.name)
+                .join(program),
+        )
+        .filter(|path| path.is_file())
     }
 
     /// `node_modules/.bin/<program>` and its version, when the extension's npm package installed it.

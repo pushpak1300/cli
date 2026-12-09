@@ -130,6 +130,16 @@ pub fn installed(extension: &Extension) -> Result<Option<Installed>> {
 
 /// Install the extension's latest version, or `pin` and keep it when upgrading.
 pub fn install(extension: &Extension, pin: Option<&str>) -> Result<()> {
+    if pin.is_none()
+        && let Some(path) = extension.checkout_copy()
+    {
+        style::success(format!(
+            "{} runs from this CLI's source in `{}`.",
+            extension.title,
+            path.parent().unwrap_or(&path).display()
+        ));
+        return Ok(());
+    }
     let version = match pin {
         Some(version) => version.trim_start_matches('v').to_owned(),
         None => latest(extension)?,
@@ -261,6 +271,7 @@ fn list() -> Result<()> {
                 Source::Installed(Installed { version, pinned: true }) => format!("{version}, pinned"),
                 Source::Installed(Installed { version, .. }) => version,
                 Source::Path => format!("`{}`", tool.path.display()),
+                Source::Checkout => "the CLI's source".to_owned(),
             },
             None => "not installed".to_owned(),
         };

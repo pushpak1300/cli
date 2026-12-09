@@ -27,7 +27,7 @@ const OPTIONS: [(&str, &str); 2] = [("-h, --help", "Print help"), ("-V, --versio
 
 const EXAMPLES: [&str; 6] = [
     "laravel new example-app",
-    "laravel extension list",
+    "laravel extension install varlock",
     "laravel route:list --json",
     "laravel help route:list",
     "laravel -- dev",

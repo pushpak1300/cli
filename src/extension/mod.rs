@@ -1,10 +1,11 @@
 //! Extensions: tools that run as `laravel <name>`, add commands of their own, and hook into
 //! `laravel new` and application commands. Only the tools in `REGISTRY` are extensions, so a
 //! package or a program on `PATH` can't add a command.
-// No extension is registered yet, so the parts only extensions use aren't used.
+// Varlock doesn't use every part yet, such as version checks.
 #![allow(dead_code)]
 
 mod manage;
+mod varlock;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ use crate::{prompt, style, update};
 pub use manage::manage;
 
 /// Every extension, in the order hooks run.
-pub static REGISTRY: &[Extension] = &[];
+pub static REGISTRY: &[Extension] = &[varlock::EXTENSION];
 
 pub struct Extension {
     /// The command, as in `laravel sail`.

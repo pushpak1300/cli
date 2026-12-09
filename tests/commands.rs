@@ -861,3 +861,143 @@ fn new_pings_with_language_and_agent_headers_and_ignores_ping_failures() {
             .unwrap(),
     );
 }
+
+/// A stand-in for Varlock: `run -- <command>` runs the command with `APP_NAME` set, as if from
+/// `.env.local`, and anything else prints its arguments.
+const VARLOCK: &str = "#!/bin/sh\n\
+    [ \"$1\" = run ] || { echo \"varlock $*\"; exit 0; }\n\
+    shift; [ \"$1\" = -- ] && shift\n\
+    APP_NAME=FromVarlock exec \"$@\"\n";
+
+/// Publish Varlock `version` the way dmno-dev/varlock does: one archive per platform, tagged
+/// `varlock@<version>`, with `checksums.txt`, and the version as the npm package's latest.
+fn publish_varlock(github: &GitHub, version: &str, checksum: Option<&str>) {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    let staging = github.path().join("varlock-staging");
+    write(&staging.join("varlock"), VARLOCK);
+    #[cfg(unix)]
+    fs::set_permissions(staging.join("varlock"), fs::Permissions::from_mode(0o755)).unwrap();
+    let archive = github.path().join("varlock.tar.gz");
+    successful(
+        Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&staging)
+            .arg("varlock")
+            .output()
+            .unwrap(),
+    );
+    let sha = Command::new("sha256sum").arg(&archive).output().unwrap();
+    let sha = String::from_utf8_lossy(&sha.stdout)
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_owned();
+    let release = github
+        .path()
+        .join(format!("site/dmno-dev/varlock/releases/download/varlock@{version}"));
+    let mut checksums = String::new();
+    for platform in [
+        "macos-arm64",
+        "macos-x64",
+        "linux-arm64",
+        "linux-x64",
+        "linux-musl-arm64",
+        "linux-musl-x64",
+    ] {
+        let name = format!("varlock-{platform}.tar.gz");
+        fs::create_dir_all(&release).unwrap();
+        fs::copy(&archive, release.join(&name)).unwrap();
+        checksums.push_str(&format!("{}  {name}\n", checksum.unwrap_or(&sha)));
+    }
+    write(&release.join("checksums.txt"), &checksums);
+    write(
+        &github.path().join("site/npm/varlock/latest"),
+        &format!("{{\"version\": \"{version}\"}}"),
+    );
+}
+
+/// `laravel` with `github` and its npm registry, a temporary home, and no Varlock on `PATH`.
+fn laravel_with_extensions(github: &GitHub, directory: &Path) -> Command {
+    let path = std::env::join_paths(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|directory| !directory.join("varlock").exists()),
+    )
+    .unwrap();
+    let mut command = laravel(directory);
+    command
+        .env("LARAVEL_CLI_REPOSITORIES", &github.url)
+        .env("LARAVEL_CLI_NPM_REGISTRY", format!("{}/npm", github.url))
+        .env("HOME", github.path().join("home"))
+        .env("PATH", path);
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn applications_with_an_env_schema_run_their_commands_through_varlock() {
+    let github = GitHub::new();
+    let app = github.path().join("app");
+    write(
+        &app.join("composer.json"),
+        r#"{"require": {"laravel/framework": "^12.0"}}"#,
+    );
+    write(
+        &app.join("artisan"),
+        "<?php\necho getenv('APP_NAME') ?: 'unset', ' ', implode(' ', array_slice($argv, 1)), \"\\n\";\nexit($argv[1] === 'fail' ? 37 : 0);\n",
+    );
+    let output = |args: &[&str]| laravel_with_extensions(&github, &app).args(args).output().unwrap();
+
+    // Without `.env.schema`, commands run as before, and Varlock isn't needed...
+    assert_eq!(successful(output(&["about"])).stdout, b"unset about\n");
+
+    // With it, a missing Varlock fails instead of running without the environment...
+    write(&app.join(".env.schema"), "APP_NAME=Laravel\n");
+    let missing = output(&["about"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&missing.stderr),
+        "this application's commands run through Varlock because it has `.env.schema`: Varlock isn't \
+         installed; run `laravel extension install varlock`\n"
+    );
+
+    // A release whose checksum doesn't match installs nothing...
+    publish_varlock(&github, "1.2.0", Some(&"0".repeat(64)));
+    let rejected = output(&["extension", "install", "varlock"]);
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("doesn't match its checksum"));
+    assert!(!github.path().join("home/.laravel/extensions/varlock").exists());
+
+    publish_varlock(&github, "1.2.0", None);
+    successful(output(&["extension", "install", "varlock"]));
+    let list = String::from_utf8(successful(output(&["extension", "list"])).stdout).unwrap();
+    assert!(list.contains("varlock  1.2.0"), "{list}");
+
+    // Commands now get Varlock's environment and keep their exit status...
+    assert_eq!(
+        successful(output(&["config:show", "app.name"])).stdout,
+        b"FromVarlock config:show app.name\n"
+    );
+    assert_eq!(output(&["fail"]).status.code(), Some(37));
+    assert_eq!(successful(output(&["varlock", "load"])).stdout, b"varlock load\n");
+
+    // Only the registered package's copy in `node_modules` counts as the application's own...
+    write(&app.join("node_modules/.bin/varlock"), "#!/bin/sh\necho impostor\n");
+    fs::set_permissions(
+        app.join("node_modules/.bin/varlock"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    assert_eq!(successful(output(&["varlock", "load"])).stdout, b"varlock load\n");
+    write(
+        &app.join("node_modules/varlock/package.json"),
+        r#"{"name": "varlock", "bin": {"varlock": "bin/cli.js"}}"#,
+    );
+    assert_eq!(successful(output(&["varlock", "load"])).stdout, b"impostor\n");
+
+    successful(output(&["extension", "remove", "varlock"]));
+    assert!(!github.path().join("home/.laravel/extensions/varlock").exists());
+}
